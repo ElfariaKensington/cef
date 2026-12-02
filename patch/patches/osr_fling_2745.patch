@@ -58,10 +58,48 @@ index 2ce358d68a36b0913536bfe296bbccbb33bc82d1..92469f2f88e0e7b8ad5a4139688ca8cf
      return nullptr;
    }
 diff --git content/browser/renderer_host/render_widget_host_impl.cc content/browser/renderer_host/render_widget_host_impl.cc
-index 95831751f76aece2728a1b4e9c644a7dff2efeb9..8fc2ecc5f01598e10180755c2ed9d39e1ce7ef8c 100644
+index 95831751f76aece2728a1b4e9c644a7dff2efeb9..26d8c0fcc5fc387a901110c5db6e12aad3923c8f 100644
 --- content/browser/renderer_host/render_widget_host_impl.cc
 +++ content/browser/renderer_host/render_widget_host_impl.cc
-@@ -4371,6 +4371,11 @@ void RenderWidgetHostImpl::StopFling() {
+@@ -44,6 +44,9 @@
+ #include "cc/base/switches.h"
+ #include "cc/input/browser_controls_offset_tag_modifications.h"
+ #include "cc/trees/browser_controls_params.h"
++#if BUILDFLAG(IS_MAC)
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
++#endif
+ #include "cc/trees/render_frame_metadata.h"
+ #include "components/input/dispatch_to_renderer_callback.h"
+ #include "components/input/features.h"
+@@ -1256,6 +1259,27 @@ blink::VisualProperties RenderWidgetHostImpl::GetVisualProperties() {
+   } else {
+     viewport_device_px = view_->GetVisibleViewportSizeDevicePx();
+     viewport_dips = view_->GetVisibleViewportSize();
++#if BUILDFLAG(IS_MAC)
++    if (is_topmost_widget && !visual_properties.is_fullscreen_granted &&
++        !auto_resize_enabled_) {
++      int safarium_inset_dip =
++          SafariumGetEffectiveTopContentInsetDip(view_.get());
++      int safarium_inset_px =
++          SafariumGetEffectiveTopContentInsetDevicePx(view_.get());
++      if (safarium_inset_dip > 0 && safarium_inset_px > 0) {
++        viewport_dips.set_height(
++            std::max(1, viewport_dips.height() - safarium_inset_dip));
++        viewport_device_px.set_height(
++            visual_properties.new_size_device_px.height() > 0
++                ? visual_properties.new_size_device_px.height()
++                : std::max(1, viewport_device_px.height() - safarium_inset_px));
++        visual_properties.browser_controls_params.top_controls_min_height =
++            -static_cast<float>(
++                std::max(1, view_->GetCompositorViewportPixelSize().height() -
++                                viewport_device_px.height()));
++      }
++    }
++#endif
+   }
+   visual_properties.visible_viewport_size_device_px = viewport_device_px;
+ 
+@@ -4371,6 +4395,11 @@ void RenderWidgetHostImpl::StopFling() {
    GetRenderInputRouter()->StopFling();
  }
  

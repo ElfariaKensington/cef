@@ -94,10 +94,104 @@ index 3d8839154bb872db567119aae19df1cb51424de6..d5c36966d0320e927fae66046c6e70eb
    void SetTextTrackKindUserPreference(TextTrackKindUserPreference) override;
    void SetTextTrackBackgroundColor(const WebString&) override;
 diff --git third_party/blink/renderer/core/exported/web_view_impl.cc third_party/blink/renderer/core/exported/web_view_impl.cc
-index 5aca41e3ac3bf62c785ee9cedd159614e9f50385..8f002ecb92d59d11f1e136c49f40c9b74a06aaa8 100644
+index 5aca41e3ac3bf62c785ee9cedd159614e9f50385..b80b5bb9d9526f126da422a0c6f118e144f01bff 100644
 --- third_party/blink/renderer/core/exported/web_view_impl.cc
 +++ third_party/blink/renderer/core/exported/web_view_impl.cc
-@@ -1889,6 +1889,8 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
+@@ -28,6 +28,10 @@
+  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
++#include <cmath>
++#include <map>
++#include "base/no_destructor.h"
++#include "third_party/blink/renderer/core/frame/safarium_top_inset.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1211,7 +1215,82 @@ Frame* WebViewImpl::FocusedCoreFrame() const {
+ 
+ // WebWidget ------------------------------------------------------------------
+ 
++namespace {
++
++std::map<const WebViewImpl*, float>& GetSafariumWebViewTopInsets() {
++  static base::NoDestructor<std::map<const WebViewImpl*, float>> instance;
++  return *instance;
++}
++
++std::map<const Page*, const WebViewImpl*>& GetSafariumPageToWebView() {
++  static base::NoDestructor<std::map<const Page*, const WebViewImpl*>> instance;
++  return *instance;
++}
++
++}  // namespace
++
++bool SafariumSetTopInsetDevicePx(const WebViewImpl* web_view,
++                                 const Page* page,
++                                 float inset_device_px) {
++  if (!web_view) {
++    return false;
++  }
++  float clamped = std::max(0.f, inset_device_px);
++  auto& map = GetSafariumWebViewTopInsets();
++  auto it = map.find(web_view);
++  float prev = (it != map.end()) ? it->second : 0.f;
++  if (clamped <= 0.f) {
++    if (it != map.end()) {
++      map.erase(it);
++    }
++    if (page) {
++      GetSafariumPageToWebView().erase(page);
++    }
++  } else {
++    map[web_view] = clamped;
++    if (page) {
++      GetSafariumPageToWebView()[page] = web_view;
++    }
++  }
++  return std::fabs(prev - clamped) > 0.05f;
++}
++
++void SafariumClearTopInset(const WebViewImpl* web_view, const Page* page) {
++  if (web_view) {
++    GetSafariumWebViewTopInsets().erase(web_view);
++  }
++  if (page) {
++    GetSafariumPageToWebView().erase(page);
++  }
++}
++
++float SafariumGetTopInsetDevicePx(const WebViewImpl* web_view) {
++  if (!web_view) {
++    return 0.f;
++  }
++  const auto& map = GetSafariumWebViewTopInsets();
++  auto it = map.find(web_view);
++  return (it != map.end()) ? it->second : 0.f;
++}
++
++float SafariumGetEffectiveTopInsetDevicePx(const LocalFrame* frame) {
++  if (!frame || !frame->IsOutermostMainFrame()) {
++    return 0.f;
++  }
++  const Page* page = frame->GetPage();
++  if (!page) {
++    return 0.f;
++  }
++  const auto& page_map = GetSafariumPageToWebView();
++  auto pit = page_map.find(page);
++  if (pit == page_map.end()) {
++    return 0.f;
++  }
++  return SafariumGetTopInsetDevicePx(pit->second);
++}
++
+ void WebViewImpl::Close() {
++  SafariumClearTopInset(this, page_.Get());
+   // Closership is a single relationship, so only 1 call to Close() should
+   // occur.
+   CHECK(page_);
+@@ -1889,6 +1968,8 @@ void WebView::ApplyWebPreferences(const web_pref::WebPreferences& prefs,
    settings->SetForceDarkModeEnabled(prefs.force_dark_mode_enabled);
  
    settings->SetAccessibilityAlwaysShowFocus(prefs.always_show_focus);
@@ -106,6 +200,33 @@ index 5aca41e3ac3bf62c785ee9cedd159614e9f50385..8f002ecb92d59d11f1e136c49f40c9b7
    settings->SetAutoplayPolicy(prefs.autoplay_policy);
    settings->SetRequireTransientActivationForGetDisplayMedia(
        prefs.require_transient_activation_for_get_display_media);
+@@ -3560,6 +3641,17 @@ void WebViewImpl::SetDeviceEmulationTransform(const gfx::Transform& transform) {
+ }
+ 
+ gfx::Transform WebViewImpl::GetDeviceEmulationTransform() const {
++  float safarium_inset_px = SafariumGetTopInsetDevicePx(this);
++  if (safarium_inset_px > 0.f &&
++      (!fullscreen_controller_ ||
++       !fullscreen_controller_->IsFullscreenOrTransitioning())) {
++    gfx::Transform transform =
++        gfx::Transform::MakeTranslation(0.f, safarium_inset_px);
++    if (!device_emulation_transform_.IsIdentity()) {
++      transform.PreConcat(device_emulation_transform_);
++    }
++    return transform;
++  }
+   return device_emulation_transform_;
+ }
+ 
+@@ -4212,7 +4304,7 @@ void WebViewImpl::DidChangeRootLayer(bool root_layer_exists) {
+     return;
+   }
+   if (root_layer_exists) {
+-    if (!device_emulation_transform_.IsIdentity()) {
++    if (!GetDeviceEmulationTransform().IsIdentity()) {
+       UpdateDeviceEmulationTransform();
+     }
+   } else if (!MainFrameImpl()->FrameWidgetImpl()->WillBeDestroyed()) {
 diff --git third_party/blink/renderer/core/frame/settings.json5 third_party/blink/renderer/core/frame/settings.json5
 index 2fd38b078ec5f6dfaa76d3e62be25d09255d69dd..5ad974dea2d74a1d16930f75c4c221a92eb8c279 100644
 --- third_party/blink/renderer/core/frame/settings.json5

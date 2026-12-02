@@ -1,8 +1,16 @@
 diff --git content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-index 10f96490c2dbae8dab57f8ce3a307f632cdb98e8..f2eb872e6603b9239473dca89e73ab42791ccb02 100644
+index 10f96490c2dbae8dab57f8ce3a307f632cdb98e8..3b27873a261cf3c869c4f150ff935ee28bbb8665 100644
 --- content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
 +++ content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
-@@ -194,6 +194,13 @@ void ExtractUnderlines(NSAttributedString* string,
+@@ -29,6 +29,7 @@
+ #import "content/browser/cocoa/system_hotkey_helper_mac.h"
+ #import "content/browser/cocoa/system_hotkey_map.h"
+ #include "content/browser/renderer_host/render_widget_host_view_mac.h"
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
+ #import "content/browser/renderer_host/render_widget_host_view_mac_editcommand_helper.h"
+ #include "content/common/features.h"
+ #include "content/public/browser/browser_accessibility_state.h"
+@@ -194,6 +195,13 @@ void ExtractUnderlines(NSAttributedString* string,
  
  // RenderWidgetHostViewCocoa ---------------------------------------------------
  
@@ -16,7 +24,7 @@ index 10f96490c2dbae8dab57f8ce3a307f632cdb98e8..f2eb872e6603b9239473dca89e73ab42
  // Private methods:
  @interface RenderWidgetHostViewCocoa ()
  
-@@ -858,6 +865,15 @@ static NSWindow* __weak _deferredResignKeyWindow;
+@@ -858,6 +866,15 @@ static NSWindow* __weak _deferredResignKeyWindow;
  }
  
  - (BOOL)acceptsFirstMouse:(NSEvent*)theEvent {
@@ -32,3 +40,18 @@ index 10f96490c2dbae8dab57f8ce3a307f632cdb98e8..f2eb872e6603b9239473dca89e73ab42
    // A click that another process posts straight to this process does not
    // activate the app, unlike one the window server routes here, so treating it
    // as an activation click would only drop it.
+@@ -3123,6 +3140,14 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
+   return _currentKeyDownCode.has_value();
+ }
+ 
++- (void)setSafariumTopContentInset:(CGFloat)inset {
++  if (!_hostHelper || _hostHelper.get() == _dummyHostHelper.get()) {
++    return;
++  }
++  content::SafariumSetTopContentInsetForRWHVHostHelper(
++      _hostHelper.get(), static_cast<float>(inset));
++}
++
+ @end
+ 
+ //

@@ -1,8 +1,48 @@
 diff --git content/browser/renderer_host/render_frame_host_impl.cc content/browser/renderer_host/render_frame_host_impl.cc
-index ae294eab673e6e39b3e536f0ce00ae447beec5d2..0baa8368da6d3ebd2f875428b7080e44d95fcc79 100644
+index ae294eab673e6e39b3e536f0ce00ae447beec5d2..a7b7e6947abc11d42d6c6d90b6680717ffeae5a7 100644
 --- content/browser/renderer_host/render_frame_host_impl.cc
 +++ content/browser/renderer_host/render_frame_host_impl.cc
-@@ -10920,6 +10920,16 @@ void RenderFrameHostImpl::CreateNewWindow(
+@@ -157,6 +157,9 @@
+ #include "content/browser/renderer_host/render_widget_host_factory.h"
+ #include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_view_base.h"
++#if BUILDFLAG(IS_MAC)
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
++#endif
+ #include "content/browser/renderer_host/render_widget_host_view_child_frame.h"
+ #include "content/browser/renderer_host/text_input_manager.h"
+ #include "content/browser/renderer_host/unbounded_surface_host_impl.h"
+@@ -10266,9 +10269,15 @@ void RenderFrameHostImpl::ShowPopupMenu(
+   }
+ 
+   gfx::Point original_point(bounds.x(), bounds.y());
++  auto* rwhv_base = static_cast<RenderWidgetHostViewBase*>(GetView());
+   gfx::Point transformed_point =
+-      static_cast<RenderWidgetHostViewBase*>(GetView())
+-          ->TransformPointToRootCoordSpace(original_point);
++      rwhv_base->TransformPointToRootCoordSpace(original_point);
++#if BUILDFLAG(IS_MAC)
++  if (rwhv_base && rwhv_base == rwhv_base->GetRootView()) {
++    transformed_point.Offset(
++        0, SafariumGetEffectiveTopContentInsetDip(rwhv_base));
++  }
++#endif
+   gfx::Rect transformed_bounds(transformed_point.x(), transformed_point.y(),
+                                bounds.width(), bounds.height());
+   view->ShowPopupMenu(this, std::move(popup_client), transformed_bounds,
+@@ -10325,6 +10334,11 @@ void RenderFrameHostImpl::ShowContextMenu(
+     const gfx::Point root_point = gfx::ToRoundedPoint(transformed_point_f);
+     validated_params.x = root_point.x();
+     validated_params.y = root_point.y();
++#if BUILDFLAG(IS_MAC)
++    if (view == root_view) {
++      validated_params.y += SafariumGetEffectiveTopContentInsetDip(root_view);
++    }
++#endif
+   }
+ 
+   if (validated_params.selection_start_offset < 0) {
+@@ -10920,6 +10934,16 @@ void RenderFrameHostImpl::CreateNewWindow(
      return;
    }
  
@@ -19,7 +59,7 @@ index ae294eab673e6e39b3e536f0ce00ae447beec5d2..0baa8368da6d3ebd2f875428b7080e44
    // Otherwise, consume user activation before we proceed. In particular, it is
    // important to do this before we return from the |opener_suppressed| case
    // below.
-@@ -13138,6 +13148,7 @@ void RenderFrameHostImpl::CommitNavigation(
+@@ -13138,6 +13162,7 @@ void RenderFrameHostImpl::CommitNavigation(
        ProcessLock::FromSiteInfo(GetSiteInstance()->GetSiteInfo());
    auto browser_calc_origin_to_commit = navigation_request->GetOriginToCommit();
    if (!process_lock.is_error_page() && !is_mhtml_subframe &&

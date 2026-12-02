@@ -1,0 +1,528 @@
+diff --git content/app_shim_remote_cocoa/web_contents_view_cocoa.mm content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+index a80c755cabdc89cbed8f27f13e106ad63fa3d36c..32f54e8f4f09928f5ec48eded826a9a79fa9df8b 100644
+--- content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
++++ content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+@@ -13,6 +13,7 @@
+ #include "base/threading/thread_restrictions.h"
+ #import "content/app_shim_remote_cocoa/web_contents_occlusion_checker_mac.h"
+ #import "content/app_shim_remote_cocoa/web_drag_source_mac.h"
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
+ #import "content/browser/web_contents/web_contents_view_mac.h"
+ #import "content/browser/web_contents/web_drag_dest_mac.h"
+ #include "content/public/browser/content_browser_client.h"
+@@ -614,6 +615,27 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+   return _viewsHostableView;
+ }
+ 
++- (void)setSafariumTopContentInset:(CGFloat)inset {
++  if (!_viewsHostableView) {
++    return;
++  }
++  auto* view_mac =
++      static_cast<content::WebContentsViewMac*>(_viewsHostableView.get());
++  content::SafariumSetTopContentInsetForWebContentsView(
++      view_mac, static_cast<float>(inset));
++}
++
++- (CGFloat)safariumTopContentInset {
++  if (!_viewsHostableView) {
++    return 0.0;
++  }
++  auto* view_mac =
++      static_cast<content::WebContentsViewMac*>(_viewsHostableView.get());
++  return static_cast<CGFloat>(
++      content::SafariumGetRawTopContentInsetDipForWebContents(
++          reinterpret_cast<const content::WebContents*>(view_mac->web_contents())));
++}
++
+ @end
+ 
+ @implementation NSWindow (WebContentsViewCocoa)
+diff --git content/browser/renderer_host/render_widget_host_view_mac.h content/browser/renderer_host/render_widget_host_view_mac.h
+index b971a0bc05a56acc2fbd1cdce1374aaaec3e7875..70bb89bd3936ce5a893760c6b838f31be3b47317 100644
+--- content/browser/renderer_host/render_widget_host_view_mac.h
++++ content/browser/renderer_host/render_widget_host_view_mac.h
+@@ -174,6 +174,7 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+   void UpdateTooltipUnderCursor(const std::u16string& tooltip_text) override;
+   void UpdateTooltip(const std::u16string& tooltip_text) override;
+   gfx::Size GetRequestedRendererSize() override;
++  gfx::Size GetCompositorViewportPixelSize() override;
+   bool IsSurfaceAvailableForCopy() override;
+   void CopyFromSurfaceImpl(
+       const gfx::Rect& src_rect,
+diff --git content/browser/renderer_host/render_widget_host_view_mac.mm content/browser/renderer_host/render_widget_host_view_mac.mm
+index 85ec17b1f48a4777c5e9dd6771fef56638f9df2e..5010e9bd4eae7a54fb682ff27c7f1f31dace7c1e 100644
+--- content/browser/renderer_host/render_widget_host_view_mac.mm
++++ content/browser/renderer_host/render_widget_host_view_mac.mm
+@@ -3,6 +3,11 @@
+ // found in the LICENSE file.
+ 
+ #include "content/browser/renderer_host/render_widget_host_view_mac.h"
++#include <algorithm>
++#include <cmath>
++#include <set>
++#include "base/no_destructor.h"
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
+ 
+ #import <Carbon/Carbon.h>
+ 
+@@ -250,6 +255,28 @@ id RenderWidgetHostViewMac::GetAccessibilityFocusedUIElement() {
+ ///////////////////////////////////////////////////////////////////////////////
+ // RenderWidgetHostViewMac, public:
+ 
++namespace {
++
++std::set<const RenderWidgetHostView*>& GetSafariumLiveRWHVMacSet() {
++  static base::NoDestructor<std::set<const RenderWidgetHostView*>> instance;
++  return *instance;
++}
++
++}  // namespace
++
++void SafariumSetTopContentInsetForRWHVHostHelper(
++    remote_cocoa::RenderWidgetHostNSViewHostHelper* host_helper,
++    float inset_dip) {
++  if (!host_helper) {
++    return;
++  }
++  auto* rwhvm = static_cast<RenderWidgetHostViewMac*>(host_helper);
++  if (!GetSafariumLiveRWHVMacSet().contains(rwhvm)) {
++    return;
++  }
++  SafariumSetTopContentInsetForWebContents(rwhvm->GetWebContents(), inset_dip);
++}
++
+ RenderWidgetHostViewMac::RenderWidgetHostViewMac(RenderWidgetHost* widget)
+     : RenderWidgetHostViewBase(widget),
+       mouse_wheel_phase_handler_(this),
+@@ -308,9 +335,11 @@ RenderWidgetHostViewMac::RenderWidgetHostViewMac(RenderWidgetHost* widget)
+   }
+ 
+   host()->render_frame_metadata_provider()->AddObserver(this);
++  GetSafariumLiveRWHVMacSet().insert(this);
+ }
+ 
+ RenderWidgetHostViewMac::~RenderWidgetHostViewMac() {
++  GetSafariumLiveRWHVMacSet().erase(this);
+   ShutdownAndDisconnect();
+ }
+ 
+@@ -873,6 +902,9 @@ void RenderWidgetHostViewMac::OnSelectionBoundsChanged(
+   gfx::Rect gfx_caret_rect(region->focus.edge_start_rounded().x(),
+                            region->focus.edge_start_rounded().y(), 1,
+                            region->focus.GetHeight());
++  if (focused_view == this) {
++    gfx_caret_rect.Offset(0, SafariumGetEffectiveTopContentInsetDip(this));
++  }
+   gfx_caret_rect += view_bounds_in_window_dip_.OffsetFromOrigin();
+   gfx_caret_rect += window_frame_in_screen_dip_.OffsetFromOrigin();
+ 
+@@ -946,6 +978,7 @@ void RenderWidgetHostViewMac::OnDestroyOrDefer() {
+ }
+ 
+ void RenderWidgetHostViewMac::ShutdownAndDisconnect() {
++  GetSafariumLiveRWHVMacSet().erase(this);
+   if (disconnected_) {
+     return;
+   }
+@@ -1077,8 +1110,66 @@ void RenderWidgetHostViewMac::DidNavigate() {
+   browser_compositor_->DidNavigate();
+ }
+ 
++int SafariumGetEffectiveTopContentInsetDip(const RenderWidgetHostView* view) {
++  if (!view || !GetSafariumLiveRWHVMacSet().contains(view)) {
++    return 0;
++  }
++  auto* rwhvm =
++      const_cast<RenderWidgetHostViewMac*>(
++          static_cast<const RenderWidgetHostViewMac*>(view));
++  if (rwhvm->IsRenderWidgetHostViewChildFrame() || rwhvm->IsHTMLFormPopup()) {
++    return 0;
++  }
++  WebContents* wc = rwhvm->GetWebContents();
++  if (!wc || wc->IsFullscreen()) {
++    return 0;
++  }
++  float raw_dip = SafariumGetRawTopContentInsetDipForWebContents(wc);
++  if (raw_dip <= 0.f) {
++    return 0;
++  }
++  int full_h = rwhvm->GetViewBounds().height();
++  if (full_h <= 1) {
++    return 0;
++  }
++  int inset_dip = static_cast<int>(std::lround(raw_dip));
++  return std::clamp(inset_dip, 0, full_h - 1);
++}
++
++int SafariumGetEffectiveTopContentInsetDevicePx(
++    const RenderWidgetHostView* view) {
++  int inset_dip = SafariumGetEffectiveTopContentInsetDip(view);
++  if (inset_dip <= 0) {
++    return 0;
++  }
++  auto* base_view = const_cast<RenderWidgetHostViewBase*>(
++      static_cast<const RenderWidgetHostViewBase*>(view));
++  float dsf = base_view->GetDeviceScaleFactor();
++  int full_px = base_view->GetCompositorViewportPixelSize().height();
++  int inset_px = static_cast<int>(std::lround(inset_dip * dsf));
++  return full_px > 1 ? std::clamp(inset_px, 0, full_px - 1)
++                     : std::max(0, inset_px);
++}
++
++gfx::Size RenderWidgetHostViewMac::GetCompositorViewportPixelSize() {
++  return gfx::ScaleToCeiledSize(browser_compositor_->GetRendererSize(),
++                                GetDeviceScaleFactor());
++}
++
+ gfx::Size RenderWidgetHostViewMac::GetRequestedRendererSize() {
+-  return browser_compositor_->GetRendererSize();
++  gfx::Size size = browser_compositor_->GetRendererSize();
++  if (!popup_parent_host_view_ && !IsHTMLFormPopup() &&
++      !IsRenderWidgetHostViewChildFrame()) {
++    if (WebContents* wc = GetWebContents(); wc && !wc->IsFullscreen()) {
++      float raw_dip = SafariumGetRawTopContentInsetDipForWebContents(wc);
++      if (raw_dip > 0.f && size.height() > 1) {
++        int inset_dip = std::clamp(static_cast<int>(std::lround(raw_dip)), 0,
++                                   size.height() - 1);
++        size.set_height(size.height() - inset_dip);
++      }
++    }
++  }
++  return size;
+ }
+ 
+ namespace {
+@@ -2443,6 +2534,9 @@ bool RenderWidgetHostViewMac::SyncGetFirstRectForRange(
+     // With zoom-for-dsf, RenderWidgetHost coordinate system is physical points,
+     // which means we have to scale the rect by the device scale factor.
+     *rect = gfx::ScaleToEnclosingRect(blink_rect, 1.f / device_scale_factor);
++    if (GetFocusedViewForTextSelection() == this) {
++      rect->Offset(0, SafariumGetEffectiveTopContentInsetDip(this));
++    }
+   }
+ 
+   // Ensure the returned rect is clamped to the viewport to prevent a
+diff --git content/browser/renderer_host/safarium_top_inset_mac.h content/browser/renderer_host/safarium_top_inset_mac.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..568ea0d9f4dff25bd6b14c0f1c6fe97025314a6d
+--- /dev/null
++++ content/browser/renderer_host/safarium_top_inset_mac.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++#ifndef CONTENT_BROWSER_RENDERER_HOST_SAFARIUM_TOP_INSET_MAC_H_
++#define CONTENT_BROWSER_RENDERER_HOST_SAFARIUM_TOP_INSET_MAC_H_
++
++namespace remote_cocoa {
++class RenderWidgetHostNSViewHostHelper;
++}
++
++namespace content {
++
++class RenderWidgetHostView;
++class WebContents;
++class WebContentsViewMac;
++
++void SafariumSetTopContentInsetForWebContents(WebContents* contents,
++                                              float inset_dip);
++void SafariumSetTopContentInsetForWebContentsView(WebContentsViewMac* view,
++                                                  float inset_dip);
++void SafariumSetTopContentInsetForRWHVHostHelper(
++    remote_cocoa::RenderWidgetHostNSViewHostHelper* host_helper,
++    float inset_dip);
++void SafariumClearTopContentInsetForWebContents(const WebContents* contents);
++float SafariumGetRawTopContentInsetDipForWebContents(
++    const WebContents* contents);
++int SafariumGetEffectiveTopContentInsetDip(const RenderWidgetHostView* view);
++int SafariumGetEffectiveTopContentInsetDevicePx(
++    const RenderWidgetHostView* view);
++
++}  // namespace content
++
++#endif  // CONTENT_BROWSER_RENDERER_HOST_SAFARIUM_TOP_INSET_MAC_H_
+diff --git content/browser/web_contents/web_contents_view_mac.mm content/browser/web_contents/web_contents_view_mac.mm
+index 09380afc8aedd8603591262187b261c3fc0daa0b..6fd81333bc30ac7b4c9280962ccba2dc60292cb6 100644
+--- content/browser/web_contents/web_contents_view_mac.mm
++++ content/browser/web_contents/web_contents_view_mac.mm
+@@ -31,7 +31,12 @@
+ #include "content/browser/renderer_host/popup_menu_helper_mac.h"
+ #include "content/browser/renderer_host/render_view_host_factory.h"
+ #include "content/browser/renderer_host/render_view_host_impl.h"
++#include <cmath>
++#include <map>
++#include "base/no_destructor.h"
++#include "content/browser/renderer_host/render_widget_host_impl.h"
+ #include "content/browser/renderer_host/render_widget_host_view_mac.h"
++#include "content/browser/renderer_host/safarium_top_inset_mac.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #import "content/browser/web_contents/web_drag_dest_mac.h"
+ #include "content/common/web_contents_ns_view_bridge.mojom-shared.h"
+@@ -123,7 +128,75 @@ WebContentsViewMac::WebContentsViewMac(
+       ns_view_id_(remote_cocoa::GetNewNSViewId()),
+       deferred_close_weak_ptr_factory_(this) {}
+ 
++namespace {
++
++std::map<const WebContents*, float>& GetSafariumTopInsetMap() {
++  static base::NoDestructor<std::map<const WebContents*, float>> instance;
++  return *instance;
++}
++
++void SynchronizeWebContentsVisualProperties(WebContents* contents) {
++  if (!contents) {
++    return;
++  }
++  if (RenderWidgetHostView* rwhv = contents->GetRenderWidgetHostView()) {
++    if (RenderWidgetHost* rwh = rwhv->GetRenderWidgetHost()) {
++      RenderWidgetHostImpl::From(rwh)->SynchronizeVisualPropertiesIgnoringPendingAck();
++    }
++  }
++}
++
++}  // namespace
++
++void SafariumSetTopContentInsetForWebContents(WebContents* contents,
++                                              float inset_dip) {
++  if (!contents) {
++    return;
++  }
++  float clamped = std::max(0.f, inset_dip);
++  auto& map = GetSafariumTopInsetMap();
++  auto it = map.find(contents);
++  float prev = (it != map.end()) ? it->second : 0.f;
++  if (clamped <= 0.f) {
++    if (it == map.end()) {
++      return;
++    }
++    map.erase(it);
++  } else {
++    map[contents] = clamped;
++  }
++  if (std::fabs(prev - clamped) > 0.05f) {
++    SynchronizeWebContentsVisualProperties(contents);
++  }
++}
++
++void SafariumSetTopContentInsetForWebContentsView(WebContentsViewMac* view,
++                                                  float inset_dip) {
++  if (!view) {
++    return;
++  }
++  SafariumSetTopContentInsetForWebContents(view->web_contents(), inset_dip);
++}
++
++void SafariumClearTopContentInsetForWebContents(const WebContents* contents) {
++  if (!contents) {
++    return;
++  }
++  GetSafariumTopInsetMap().erase(contents);
++}
++
++float SafariumGetRawTopContentInsetDipForWebContents(
++    const WebContents* contents) {
++  if (!contents) {
++    return 0.f;
++  }
++  const auto& map = GetSafariumTopInsetMap();
++  auto it = map.find(contents);
++  return (it != map.end()) ? it->second : 0.f;
++}
++
+ WebContentsViewMac::~WebContentsViewMac() {
++  SafariumClearTopContentInsetForWebContents(web_contents_);
+   if (views_host_)
+     views_host_->OnHostableViewDestroying();
+   CHECK(!views_host_, base::NotFatalUntil::M158);
+@@ -205,7 +278,10 @@ void WebContentsViewMac::OnCapturerCountChanged() {
+   UpdateVideoCaptureLock();
+ }
+ 
+-void WebContentsViewMac::FullscreenStateChanged(bool is_fullscreen) {}
++void WebContentsViewMac::FullscreenStateChanged(bool is_fullscreen) {
++  // Safarium: immediately resync visual properties on fullscreen transitions.
++  SynchronizeWebContentsVisualProperties(web_contents_);
++}
+ 
+ BackForwardTransitionAnimationManager*
+ WebContentsViewMac::GetBackForwardTransitionAnimationManager() {
+@@ -528,7 +604,13 @@ void WebContentsViewMac::SetPageTitle(const std::u16string& title) {
+ void WebContentsViewMac::RenderViewReady() {}
+ 
+ void WebContentsViewMac::RenderViewHostChanged(RenderViewHost* old_host,
+-                                               RenderViewHost* new_host) {}
++                                               RenderViewHost* new_host) {
++  // Safarium: ensure newly swapped RenderViewHosts inherit top content inset.
++  if (new_host && new_host->GetWidget()) {
++    RenderWidgetHostImpl::From(new_host->GetWidget())
++        ->SynchronizeVisualPropertiesIgnoringPendingAck();
++  }
++}
+ 
+ void WebContentsViewMac::SetOverscrollControllerEnabled(bool enabled) {
+ }
+diff --git third_party/blink/renderer/core/events/web_input_event_conversion.cc third_party/blink/renderer/core/events/web_input_event_conversion.cc
+index 8e3f8b6ab96effb444993b8e6a519955966dcddf..7fb1816ece8b71351d71807bef1d2fbf06a94f84 100644
+--- third_party/blink/renderer/core/events/web_input_event_conversion.cc
++++ third_party/blink/renderer/core/events/web_input_event_conversion.cc
+@@ -42,6 +42,7 @@
+ #include "third_party/blink/renderer/core/events/wheel_event.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/frame/safarium_top_inset.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/input/touch.h"
+ #include "third_party/blink/renderer/core/input/touch_list.h"
+@@ -67,6 +68,7 @@ float FrameScale(const LocalFrameView* frame_view) {
+ gfx::Vector2dF FrameTranslation(const LocalFrameView* frame_view) {
+   gfx::Point visual_viewport;
+   gfx::Vector2dF overscroll_offset;
++  float safarium_inset_offset_y = 0.f;
+   if (frame_view) {
+     LocalFrameView* root_view = frame_view->GetFrame().LocalFrameRoot().View();
+     if (root_view) {
+@@ -74,9 +76,18 @@ gfx::Vector2dF FrameTranslation(const LocalFrameView* frame_view) {
+           root_view->GetPage()->GetVisualViewport().VisibleRect().origin());
+       overscroll_offset =
+           root_view->GetPage()->GetChromeClient().ElasticOverscroll();
++      if (root_view->GetFrame().IsOutermostMainFrame()) {
++        float inset_px =
++            SafariumGetEffectiveTopInsetDevicePx(&root_view->GetFrame());
++        if (inset_px > 0.f) {
++          float scale = root_view->InputEventsScaleFactor();
++          safarium_inset_offset_y = -inset_px / (scale > 0.f ? scale : 1.f);
++        }
++      }
+     }
+   }
+-  return visual_viewport.OffsetFromOrigin() + overscroll_offset;
++  return visual_viewport.OffsetFromOrigin() + overscroll_offset +
++         gfx::Vector2dF(0.f, safarium_inset_offset_y);
+ }
+ 
+ void UpdateWebMouseEventFromCoreMouseEvent(const MouseEvent& event,
+diff --git third_party/blink/renderer/core/frame/safarium_top_inset.h third_party/blink/renderer/core/frame/safarium_top_inset.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c428cc5774c0ff6cb1adf874e817d3624e2da6f8
+--- /dev/null
++++ third_party/blink/renderer/core/frame/safarium_top_inset.h
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_SAFARIUM_TOP_INSET_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_SAFARIUM_TOP_INSET_H_
++
++namespace blink {
++
++class LocalFrame;
++class Page;
++class WebViewImpl;
++
++bool SafariumSetTopInsetDevicePx(const WebViewImpl* web_view,
++                                 const Page* page,
++                                 float inset_device_px);
++void SafariumClearTopInset(const WebViewImpl* web_view, const Page* page);
++float SafariumGetTopInsetDevicePx(const WebViewImpl* web_view);
++float SafariumGetEffectiveTopInsetDevicePx(const LocalFrame* frame);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_SAFARIUM_TOP_INSET_H_
+diff --git third_party/blink/renderer/core/layout/layout_view.cc third_party/blink/renderer/core/layout/layout_view.cc
+index 9ecb81f88dd2070e25e82b96a8582aab051394d9..6c26c1542d240d0b182de615ccc3122943ee8cdf 100644
+--- third_party/blink/renderer/core/layout/layout_view.cc
++++ third_party/blink/renderer/core/layout/layout_view.cc
+@@ -38,6 +38,7 @@
+ #include "third_party/blink/renderer/core/editing/markers/document_marker_controller.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/frame/safarium_top_inset.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/html/html_iframe_element.h"
+@@ -628,6 +629,21 @@ PhysicalRect LayoutView::OverflowClipRectInternal(
+     ExcludeScrollbars(rect, overlay_scrollbar_clip_behavior);
+   }
+ 
++  // Safarium: expand the outermost main frame's visual overflow/cull/background
++  // rect upward into the obscured toolbar band (-inset_px..0) so scrolled page
++  // content renders seamlessly behind the glass toolbar without affecting
++  // layout viewport size or scroll node bounds.
++  if (!for_scroll_node && !GetDocument().Printing() && frame_view_ &&
++      frame_view_->GetFrame().IsOutermostMainFrame()) {
++    float inset_px =
++        SafariumGetEffectiveTopInsetDevicePx(&frame_view_->GetFrame());
++    if (inset_px > 0.f) {
++      LayoutUnit inset_lu(inset_px);
++      rect.offset.top -= inset_lu;
++      rect.size.height += inset_lu;
++    }
++  }
++
+   return rect;
+ }
+ 
+diff --git third_party/blink/renderer/core/paint/paint_property_tree_builder.cc third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+index 921dce85bfc6c2ba9c91f00198c3ac662401cd3e..cd05810141a0c3ec3c73d0585af8d4c3692ec557 100644
+--- third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
++++ third_party/blink/renderer/core/paint/paint_property_tree_builder.cc
+@@ -22,6 +22,7 @@
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "third_party/blink/renderer/core/frame/safarium_top_inset.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+ #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
+@@ -3971,6 +3972,30 @@ void FragmentPaintPropertyTreeBuilder::UpdateOutOfFlowContext() {
+       context_.fixed_position.paint_offset -=
+           PhysicalOffset(To<LayoutBox>(object_).ScrollOrigin());
+     }
++    // Safarium: keep viewport-fixed elements clipped to the visible page rect
++    // (0..frame_view->Size()) so slide-away headers (`translateY(-100%)`) hide
++    // cleanly at the toolbar bottom edge while scrolling contents flow behind
++    // the glass toolbar via LayoutView::OverflowClipRect.
++    const auto& layout_view = To<LayoutView>(object_);
++    if (properties_ && layout_view.GetFrameView() &&
++        layout_view.GetFrameView()->GetFrame().IsOutermostMainFrame()) {
++      float inset_px = SafariumGetEffectiveTopInsetDevicePx(
++          &layout_view.GetFrameView()->GetFrame());
++      if (inset_px > 0.f) {
++        gfx::RectF fixed_clip(gfx::SizeF(layout_view.GetFrameView()->Size()));
++        if (NeedsPaintPropertyUpdate()) {
++          OnUpdateClip(properties_->UpdateCssClipFixedPosition(
++              *context_.fixed_position.clip,
++              ClipPaintPropertyNode::State(
++                  *initial_fixed_transform, fixed_clip,
++                  FloatRoundedRect(gfx::ToEnclosingRect(fixed_clip)))));
++        }
++        if (properties_->CssClipFixedPosition()) {
++          context_.fixed_position.clip = properties_->CssClipFixedPosition();
++        }
++        return;
++      }
++    }
+   } else if (object_.CanContainFixedPositionObjects()) {
+     context_.fixed_position = context_.current;
+     context_.fixed_position.fixed_position_children_fixed_to_root = false;
+diff --git third_party/blink/renderer/platform/widget/widget_base.cc third_party/blink/renderer/platform/widget/widget_base.cc
+index 97315d3819c44ac7a2bd67894712e5b6f03e9e52..027e18f02880605684adbfa7331acd0c5c071789 100644
+--- third_party/blink/renderer/platform/widget/widget_base.cc
++++ third_party/blink/renderer/platform/widget/widget_base.cc
+@@ -595,8 +595,12 @@ void WidgetBase::UpdateVisualProperties(
+   Platform::Current()->SetRenderingColorSpace(
+       screen_info.display_color_spaces.GetScreenInfoColorSpace());
+ 
+-  LayerTreeHost()->SetBrowserControlsParams(
+-      visual_properties.browser_controls_params);
++  cc::BrowserControlsParams cc_browser_controls_params =
++      visual_properties.browser_controls_params;
++  if (cc_browser_controls_params.top_controls_min_height < 0.f) {
++    cc_browser_controls_params.top_controls_min_height = 0.f;
++  }
++  LayerTreeHost()->SetBrowserControlsParams(cc_browser_controls_params);
+ 
+   LayerTreeHost()->SetVisualDeviceViewportSize(
+       gfx::ScaleToCeiledSize(visual_properties.visible_viewport_size_device_px,

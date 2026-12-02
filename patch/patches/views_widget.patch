@@ -215,10 +215,97 @@ index 3647b788db993b821ff46814559173d3ebab03a3..ebae81511fcca16cde467f2b01b20d1a
    // Set the view's active state (i.e., tint state of controls).
    virtual void SetActive(bool active) = 0;
 diff --git third_party/blink/renderer/core/frame/web_frame_widget_impl.cc third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index eb087d36427c20d75fabb7ed68a5cc22db53a475..f60023dbf8b580576e2edf167f5148da47fffdae 100644
+index eb087d36427c20d75fabb7ed68a5cc22db53a475..5a5f73e89bdb04aad1000192d2f325a7b2d5d6e7 100644
 --- third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -6191,6 +6191,7 @@ void WebFrameWidgetImpl::OnWindowShowStateChanged(
+@@ -29,6 +29,9 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
++#include "third_party/blink/renderer/core/frame/safarium_top_inset.h"
++#include "third_party/blink/renderer/core/layout/layout_view.h"
++#include "third_party/blink/renderer/core/paint/paint_layer.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -1662,7 +1665,14 @@ void WebFrameWidgetImpl::DisableDragAndDrop() {
+ 
+ gfx::PointF WebFrameWidgetImpl::ViewportToRootFrame(
+     const gfx::PointF& point_in_viewport) const {
+-  return GetPage()->GetVisualViewport().ViewportToRootFrame(point_in_viewport);
++  gfx::PointF adjusted = point_in_viewport;
++  if (ForTopMostMainFrame() && View()) {
++    float inset_px = SafariumGetTopInsetDevicePx(View());
++    if (inset_px > 0.f) {
++      adjusted.Offset(0.f, -inset_px);
++    }
++  }
++  return GetPage()->GetVisualViewport().ViewportToRootFrame(adjusted);
+ }
+ 
+ WebViewImpl* WebFrameWidgetImpl::View() const {
+@@ -1951,6 +1961,19 @@ bool WebFrameWidgetImpl::ShouldAckSyntheticInputImmediately() {
+ void WebFrameWidgetImpl::UpdateVisualProperties(
+     const VisualProperties& properties) {
+   VisualProperties visual_properties(properties);
++  float safarium_top_inset_px = 0.f;
++  if (visual_properties.browser_controls_params.top_controls_min_height < 0.f) {
++    if (ForTopMostMainFrame() && !visual_properties.is_fullscreen_granted) {
++      safarium_top_inset_px =
++          -visual_properties.browser_controls_params.top_controls_min_height;
++    }
++    visual_properties.browser_controls_params.top_controls_min_height = 0.f;
++  }
++  bool safarium_inset_changed = false;
++  if (ForTopMostMainFrame() && View()) {
++    safarium_inset_changed =
++        SafariumSetTopInsetDevicePx(View(), GetPage(), safarium_top_inset_px);
++  }
+   if (browser_controls_top_height_override_) {
+     visual_properties.browser_controls_params.top_controls_height =
+         *browser_controls_top_height_override_;
+@@ -2089,6 +2112,24 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+   if (visual_properties.scroll_focused_node_into_view)
+     ScrollFocusedEditableElementIntoView();
+ 
++  if (safarium_inset_changed && View() && GetPage()) {
++    if (GetPage()->GetVisualViewport().IsActiveViewport()) {
++      GetPage()->GetVisualViewport().SetNeedsPaintPropertyUpdate();
++    }
++    SetNeedsRecalculateRasterScales();
++    if (LocalRootImpl()) {
++      if (LocalFrameView* fv = LocalRootImpl()->GetFrameView()) {
++        fv->SetNeedsPaintPropertyUpdate();
++        if (LayoutView* lv = fv->GetLayoutView()) {
++          lv->SetNeedsPaintPropertyUpdate();
++          if (lv->Layer()) {
++            lv->Layer()->SetNeedsRepaint();
++          }
++        }
++      }
++    }
++  }
++
+   if (properties_changed && unbounded_surface_state_ &&
+       unbounded_surface_state_->host_.is_bound()) {
+     CHECK(RuntimeEnabledFeatures::UnboundedElementEnabled());
+@@ -3955,7 +3996,14 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
+ HitTestResult WebFrameWidgetImpl::CoreHitTestResultAt(
+     const gfx::PointF& point_in_viewport) {
+   LocalFrameView* view = LocalRootImpl()->GetFrameView();
+-  gfx::PointF point_in_root_frame(view->ViewportToFrame(point_in_viewport));
++  gfx::PointF adjusted = point_in_viewport;
++  if (ForTopMostMainFrame() && View()) {
++    float inset_px = SafariumGetTopInsetDevicePx(View());
++    if (inset_px > 0.f) {
++      adjusted.Offset(0.f, -inset_px);
++    }
++  }
++  gfx::PointF point_in_root_frame(view->ViewportToFrame(adjusted));
+   return HitTestResultForRootFramePos(point_in_root_frame);
+ }
+ 
+@@ -6191,6 +6239,7 @@ void WebFrameWidgetImpl::OnWindowShowStateChanged(
        break;
      case WindowShowState::kInactive:
      case WindowShowState::kFullscreen:

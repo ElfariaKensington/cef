@@ -1,0 +1,139 @@
+diff --git chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
+index 072522114990bbe5cd26fb06f1b13ef27e7268d2..bf023d9de9f7eb219aa8f54f4a4109e8ab83a493 100644
+--- chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
++++ chrome/browser/ui/views/webauthn/authenticator_qr_centered_view.cc
+@@ -47,6 +47,8 @@ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
+                                    gfx::Size(qr_margin, qr_margin));
+   qr_code_image_->GetViewAccessibility().SetName(
+       l10n_util::GetStringUTF16(IDS_WEBAUTHN_QR_CODE_ALT_TEXT));
++  qr_code_image_->GetViewAccessibility().SetDescription(
++      qr_string, ax::mojom::DescriptionFrom::kTitle);
+   const int border_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+       views::Emphasis::kHigh);
+   qr_code_image_->SetBackground(views::CreateRoundedRectBackground(
+diff --git chrome/browser/webauthn/chrome_authenticator_request_delegate.cc chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+index 6c8b88832830ce1120094ce6f6e43d84fc02adb2..e389fcc3bad9f6d02f622ee877dcfc8d5b202363 100644
+--- chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -1423,6 +1423,9 @@ void ChromeAuthenticatorRequestDelegate::ConfigureNSWindow(
+     if (window) {
+       discovery_factory->set_nswindow(window);
+     }
++  } else if (const gfx::NativeWindow window =
++                 GetNativeWindowForWebContents(web_contents)) {
++    discovery_factory->set_nswindow(window);
+   }
+ }
+ void ChromeAuthenticatorRequestDelegate::ConfigureICloudKeychain(
+diff --git chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h
+index d3c2a9e2c9c5a15a1a01cbdcab7f15dfccafdd45..987c86ebc195750fee030dbdd53155bc6c83fc4d 100644
+--- chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h
++++ chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h
+@@ -7,6 +7,12 @@
+ 
+ #include <memory>
+ 
++#include "ui/gfx/native_ui_types.h"
++
++namespace content {
++class WebContents;
++}
++
+ // Returns true if iCloud Keychain is configured for passkeys on this device.
+ // When available, this queries Apple's
+ // `isDeviceConfiguredForPasskeys` API. Otherwise, it falls back to checking
+@@ -21,4 +27,7 @@ struct ScopedICloudKeychainOverride {
+ std::unique_ptr<ScopedICloudKeychainOverride>
+ OverrideICloudKeychainConfiguredForPasskeys(bool configured);
+ 
++// Falls back to the host NSWindow when WebContents is embedded in a native AppKit container.
++gfx::NativeWindow GetNativeWindowForWebContents(content::WebContents* web_contents);
++
+ #endif  // CHROME_BROWSER_WEBAUTHN_CHROME_AUTHENTICATOR_REQUEST_DELEGATE_MAC_H_
+diff --git chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
+index 35124d91f2214935f130d73106a96a76f8e08849..e219e65d83c233c59a414ed4b6b4ab567aed0467 100644
+--- chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
++++ chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.mm
+@@ -4,12 +4,14 @@
+ 
+ #include "chrome/browser/webauthn/chrome_authenticator_request_delegate_mac.h"
+ 
++#import <AppKit/AppKit.h>
+ #import <Foundation/Foundation.h>
+ 
+ #include <memory>
+ 
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "content/public/browser/web_contents.h"
+ #include "device/fido/mac/icloud_keychain.h"
+ #include "device/fido/public/features.h"
+ 
+@@ -48,3 +50,12 @@ std::unique_ptr<ScopedICloudKeychainOverride>
+ OverrideICloudKeychainConfiguredForPasskeys(bool configured) {
+   return std::make_unique<Override>(configured);
+ }
++
++gfx::NativeWindow GetNativeWindowForWebContents(content::WebContents* web_contents) {
++  if (!web_contents) {
++    return gfx::NativeWindow();
++  }
++  NSView* ns_view = web_contents->GetNativeView().GetNativeNSView();
++  NSWindow* ns_window = ns_view ? [ns_view window] : nil;
++  return ns_window ? gfx::NativeWindow(ns_window) : gfx::NativeWindow();
++}
+diff --git sandbox/policy/mac/audio.sb sandbox/policy/mac/audio.sb
+index 72f305c16b27dc1bcdb03fb5bf2af26e9a7f9ca9..103e4fde6280e60a681197a5310d21076f64d0b8 100644
+--- sandbox/policy/mac/audio.sb
++++ sandbox/policy/mac/audio.sb
+@@ -40,6 +40,9 @@
+   (global-name "com.apple.coremedia.routingcontext.xpc")
+   ; Required for Spatial Audio (AirPods head tracking).
+   (global-name "com.apple.relatived.tempest")
++  ; Allow LaunchServices display-name check-in for Activity Monitor naming.
++  (global-name "com.apple.coreservices.launchservicesd")
++  (global-name "com.apple.lsd.mapdb")
+ )
+ 
+ ; Needed by ScreenCaptureKit.
+diff --git sandbox/policy/mac/network.sb sandbox/policy/mac/network.sb
+index 08904e5047a8994ec3bd44d71e8d3adb6edd01ce..cd8eec6bba42932a31a4d9369ced0052c3b4be8b 100644
+--- sandbox/policy/mac/network.sb
++++ sandbox/policy/mac/network.sb
+@@ -90,6 +90,10 @@
+   ; Allow notifications of DNS changes.
+   (global-name "com.apple.system.notification_center")
+ 
++  ; Allow LaunchServices display-name check-in for Activity Monitor naming.
++  (global-name "com.apple.coreservices.launchservicesd")
++  (global-name "com.apple.lsd.mapdb")
++
+   ; Communicate with the security server for TLS certificate information.
+   (global-name "com.apple.SecurityServer")
+   (global-name "com.apple.networkd") ; https://crbug.com/1024000
+diff --git sandbox/policy/mac/renderer.sb sandbox/policy/mac/renderer.sb
+index 69c297cb80f7617a37b9d30bc498adb949258ab3..cef6ddda7e1030b46460a30640c1e6aa70430903 100644
+--- sandbox/policy/mac/renderer.sb
++++ sandbox/policy/mac/renderer.sb
+@@ -84,6 +84,7 @@
+ 
+ ; mach IPC
+ (allow mach-lookup
++  (global-name "com.apple.coreservices.launchservicesd")
+   (global-name "com.apple.cvmsServ")  ; https://crbug.com/850021
+   (global-name "com.apple.lsd.mapdb")
+   (global-name "com.apple.system.notification_center")  ; https://crbug.com/792217
+diff --git sandbox/policy/mac/utility.sb sandbox/policy/mac/utility.sb
+index b9b17134bb2e6bb0fad8bcfafbce322b6aacf16c..bcb54f6034430d0edfd205454955bbe17cc0b340 100644
+--- sandbox/policy/mac/utility.sb
++++ sandbox/policy/mac/utility.sb
+@@ -12,4 +12,8 @@
+ 
+ ; *** The contents of common.sb are implicitly included here. ***
+ 
+-; No additional resource access needed.
++; Allow LaunchServices display-name check-in for Activity Monitor naming.
++(allow mach-lookup
++  (global-name "com.apple.coreservices.launchservicesd")
++  (global-name "com.apple.lsd.mapdb")
++)

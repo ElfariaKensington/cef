@@ -581,6 +581,11 @@ void CefBrowserPlatformDelegate::AccessibilityLocationChangesReceived(
 
 gfx::Point CefBrowserPlatformDelegate::GetDialogPosition(
     const gfx::Size& size) {
+  if (HasExternalParent() && web_contents_) {
+    gfx::Rect bounds = web_contents_->GetContainerBounds();
+    return gfx::Point(bounds.x() + (bounds.width() - size.width()) / 2,
+                      bounds.y() + std::max(0, (bounds.height() - size.height()) / 4));
+  }
   const gfx::Size& max_size = GetMaximumDialogSize();
   return gfx::Point((max_size.width() - size.width()) / 2,
                     (max_size.height() - size.height()) / 2);
