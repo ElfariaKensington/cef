@@ -526,3 +526,47 @@ index 97315d3819c44ac7a2bd67894712e5b6f03e9e52..027e18f02880605684adbfa7331acd0c
  
    LayerTreeHost()->SetVisualDeviceViewportSize(
        gfx::ScaleToCeiledSize(visual_properties.visible_viewport_size_device_px,
+diff --git third_party/blink/renderer/core/layout/layout_box.cc third_party/blink/renderer/core/layout/layout_box.cc
+index 405693f12b..26c46030c5 100644
+--- third_party/blink/renderer/core/layout/layout_box.cc
++++ third_party/blink/renderer/core/layout/layout_box.cc
+@@ -4312,7 +4312,11 @@ bool LayoutBox::IsFixedToView(
+ PhysicalRect LayoutBox::ComputeStickyConstrainingRect() const {
+   NOT_DESTROYED();
+   DCHECK(IsScrollContainer());
+-  PhysicalRect constraining_rect = OverflowClipRect();
++  // Safarium: use OverflowClipRectForScrollNode() so outermost main frame
++  // position:sticky constraints use the unexpanded scrollport (0..height)
++  // below the top content inset rather than the upward-expanded visual paint
++  // clip (-inset..height).
++  PhysicalRect constraining_rect = OverflowClipRectForScrollNode();
+   constraining_rect.Move(-BorderOutsets().Offset());
+   constraining_rect.Contract(PaddingOutsets());
+ 
+diff --git third_party/blink/renderer/core/layout/scroll_anchor.cc third_party/blink/renderer/core/layout/scroll_anchor.cc
+index bac48e177b..8076b3e30a 100644
+--- third_party/blink/renderer/core/layout/scroll_anchor.cc
++++ third_party/blink/renderer/core/layout/scroll_anchor.cc
+@@ -346,7 +346,8 @@ static const String ComputeUniqueSelector(LayoutObject* anchor_object) {
+ }
+ 
+ static PhysicalRect GetVisibleRect(ScrollableArea* scroller) {
+-  auto visible_rect = ScrollerLayoutBox(scroller)->OverflowClipRect();
++  auto visible_rect =
++      ScrollerLayoutBox(scroller)->OverflowClipRectForScrollNode();
+ 
+   const ComputedStyle& style = ScrollerLayoutBox(scroller)->Style();
+   visible_rect.ContractEdges(
+diff --git third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc
+index ce2c322e35..6d335f9f19 100644
+--- third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc
++++ third_party/blink/renderer/core/page/scrolling/snap_coordinator.cc
+@@ -118,7 +118,7 @@ bool SnapCoordinator::UpdateSnapContainerData(LayoutBox& snap_container) {
+   // https://drafts.csswg.org/css-overflow-3/#scrollport. So we use the
+   // PhysicalRect of the padding box here. The coordinate is relative to the
+   // container's border box.
+-  PhysicalRect container_rect = snap_container.OverflowClipRect();
++  PhysicalRect container_rect = snap_container.OverflowClipRectForScrollNode();
+ 
+   const ComputedStyle& container_style = snap_container.Style();
+   // The percentage of scroll-padding is different from that of normal
