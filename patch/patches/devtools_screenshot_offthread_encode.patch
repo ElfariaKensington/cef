@@ -1,0 +1,68 @@
+diff --git content/browser/devtools/protocol/page_handler.cc content/browser/devtools/protocol/page_handler.cc
+index d9a6aaa5e3..25cf341766 100644
+--- content/browser/devtools/protocol/page_handler.cc
++++ content/browser/devtools/protocol/page_handler.cc
+@@ -1999,20 +1999,37 @@ void PageHandler::ScreenshotCaptured(
+     return;
+   }
+ 
+-  std::optional<std::vector<uint8_t>> encoded_bitmap;
+-  const SkBitmap& bitmap = *image.ToSkBitmap();
+-
+-  if (!request->requested_image_size.IsEmpty() &&
+-      (image.Width() != request->requested_image_size.width() ||
+-       image.Height() != request->requested_image_size.height())) {
+-    SkBitmap cropped = SkBitmapOperations::CreateTiledBitmap(
+-        bitmap, 0, 0, request->requested_image_size.width(),
+-        request->requested_image_size.height());
+-    encoded_bitmap = request->encoder.Run(cropped);
+-  } else {
+-    encoded_bitmap = request->encoder.Run(bitmap);
+-  }
++  // Encode on the thread pool like screencast frames. A full-viewport PNG
++  // takes ~45 ms (JPEG ~18 ms); on the UI thread, which an embedder shares with
++  // its app, that held input and animations for as long.
++  SkBitmap bitmap = *image.ToSkBitmap();
++  bitmap.setImmutable();
++  request->capturer_handle.RunAndReset();
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::TaskPriority::USER_BLOCKING,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++      base::BindOnce(
++          [](SkBitmap bitmap, gfx::Size requested_size,
++             BitmapEncoder encoder) -> std::optional<std::vector<uint8_t>> {
++            if (!requested_size.IsEmpty() &&
++                (bitmap.width() != requested_size.width() ||
++                 bitmap.height() != requested_size.height())) {
++              SkBitmap cropped = SkBitmapOperations::CreateTiledBitmap(
++                  bitmap, 0, 0, requested_size.width(),
++                  requested_size.height());
++              return encoder.Run(cropped);
++            }
++            return encoder.Run(bitmap);
++          },
++          std::move(bitmap), request->requested_image_size, request->encoder),
++      base::BindOnce(&PageHandler::ScreenshotEncoded,
++                     weak_factory_.GetWeakPtr(), std::move(request)));
++}
+ 
++void PageHandler::ScreenshotEncoded(
++    std::unique_ptr<PendingScreenshotRequest> request,
++    std::optional<std::vector<uint8_t>> encoded_bitmap) {
+   if (encoded_bitmap) {
+     request->callback->sendSuccess(
+         Binary::fromVector(std::move(encoded_bitmap).value()));
+diff --git content/browser/devtools/protocol/page_handler.h content/browser/devtools/protocol/page_handler.h
+index 5f35af09a8..d315a6a9db 100644
+--- content/browser/devtools/protocol/page_handler.h
++++ content/browser/devtools/protocol/page_handler.h
+@@ -251,6 +251,8 @@ class PageHandler : public DevToolsDomainHandler,
+ 
+   void ScreenshotCaptured(std::unique_ptr<PendingScreenshotRequest> request,
+                           const gfx::Image& image);
++  void ScreenshotEncoded(std::unique_ptr<PendingScreenshotRequest> request,
++                         std::optional<std::vector<uint8_t>> encoded_bitmap);
+ 
+   // RenderWidgetHostObserver overrides.
+   void RenderWidgetHostVisibilityChanged(RenderWidgetHost* widget_host,

@@ -4,6 +4,8 @@
 
 #include "cef/libcef/browser/browser_message_loop.h"
 
+#include <algorithm>
+
 #include "base/memory/ptr_util.h"
 #include "base/message_loop/message_pump.h"
 #include "base/message_loop/message_pump_for_ui.h"
@@ -34,15 +36,24 @@ class MessagePumpExternal : public base::MessagePumpForUI {
 #endif
 
       base::TimeTicks next_run_time;  // is_null()
-      DirectRunWork(delegate, &next_run_time);
+      const bool more_immediate_work = DirectRunWork(delegate, &next_run_time);
 
-      if (next_run_time.is_null()) {
-        // We have more work that should run immediately.
-        next_run_time = base::TimeTicks::Now();
+      if (!more_immediate_work) {
+        // Only future delayed work (or none) remains. Looping until it is due
+        // would spin this thread, which the embedder's own UI shares, for up
+        // to the whole time slice; ask the embedder to call back when it is
+        // due instead.
+        if (!next_run_time.is_null()) {
+          const base::TimeDelta delay = next_run_time - base::TimeTicks::Now();
+          handler_->OnScheduleMessagePumpWork(
+              std::max<int64_t>(0, delay.InMillisecondsRoundedUp()));
+        }
+        break;
       }
 
-      const base::TimeDelta& delta = next_run_time - start;
-      if (delta.InSecondsF() > max_time_slice_) {
+      if ((base::TimeTicks::Now() - start).InSecondsF() > max_time_slice_) {
+        // Out of time with immediate work left: come straight back for it.
+        handler_->OnScheduleMessagePumpWork(0);
         break;
       }
     }
@@ -60,7 +71,8 @@ class MessagePumpExternal : public base::MessagePumpForUI {
   }
 
  private:
-  static void DirectRunWork(Delegate* delegate,
+  // Returns true if more work is ready to run right away.
+  static bool DirectRunWork(Delegate* delegate,
                             base::TimeTicks* next_run_time) {
     bool more_immediate_work = false;
     bool more_delayed_work = false;
@@ -84,6 +96,7 @@ class MessagePumpExternal : public base::MessagePumpForUI {
     if (!more_immediate_work) {
       delegate->DoIdleWork();
     }
+    return more_immediate_work;
   }
 
   const float max_time_slice_;
